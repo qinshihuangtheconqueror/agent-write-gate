@@ -1,0 +1,226 @@
+{
+  "name": "Voice AI Webhook WriteGate Guard (Authenticated Stage/Commit + Static Storage + Idempotency)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Voice AI Webhook WriteGate Guard (`agent-write-gate`)\n\n**Hardened Two-Step Server-Side Guard (Twilio / Vapi / Retell):**\n1. **Webhook Auth (`X-WriteGate-Secret`)**: Requires header auth both at the Webhook node and constant-time verified against `$env.WRITEGATE_WEBHOOK_SECRET` (fails closed HTTP 401).\n2. **Server-Side Proposal Store (`$getWorkflowStaticData('global')`)**: Client-supplied `stagedProposal` or `readbackAtMs` fields are **ignored**. Call `action: \"stage\"` first to store a server-side SHA-256 `argsHash` and `readbackAtMs` keyed by `sessionId` (superseding any older pending proposal in that session).\n3. **Strict Post-Readback Ordering + Consent Monotonicity**: Rejects `utteranceAtMs <= readbackAtMs` and blocks reusing a consumed confirmation timestamp.\n4. **Full EN + VI Classifier**: Mirrors `agent-write-gate/src/writeGate.ts` (negations, hedges, questions, numbers/dates/corrections, and strict benign-filler allow-list blocking extra words like `\"yes, also delete X\"`).\n5. **Parameter-Drift Protection**: Any SHA-256 mismatch invalidates the server-side proposal and forces a fresh `stage` readback.\n6. **Server-Side SHA-256 Idempotency Ledger**: Deduplicates retries/redials in static storage and returns the cached receipt without re-calling CRM.\n\n**Setup:**\n- Set `WRITEGATE_WEBHOOK_SECRET` and `CRM_WRITE_WEBHOOK_URL` in n8n Environment Variables.\n- Configure an n8n Header Auth credential (`X-WriteGate-Secret`) on **Voice Tool Webhook**.\n- Note: `$getWorkflowStaticData('global')` persists in single-instance n8n; for multi-worker queue mode, swap to Redis/Postgres.",
+        "height": 420,
+        "width": 520,
+        "color": 5
+      },
+      "id": "b2000001-0002-4000-8000-000000000001",
+      "name": "WriteGate Architecture Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "httpMethod": "POST",
+        "path": "voice-write-gate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b2000001-0002-4000-8000-000000000002",
+      "name": "Voice Tool Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        520
+      ],
+      "webhookId": "b2000001-0002-4000-8000-000000009902"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Zero-dependency pure-JS SHA-256 + full WriteGate classifier + server-side static storage\nfunction sha256(ascii) {\n  function rightRotate(v, amount) {\n    return (v >>> amount) | (v << (32 - amount));\n  }\n  const maxWord = Math.pow(2, 32);\n  const words = [];\n  const utf8 = unescape(encodeURIComponent(ascii));\n  const bitLength = utf8.length * 8;\n  const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];\n  const k = [\n    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,\n    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,\n    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,\n    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,\n    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,\n    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,\n    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2\n  ];\n  for (let i = 0; i < utf8.length; i += 1) {\n    words[i >> 2] = (words[i >> 2] || 0) | (utf8.charCodeAt(i) << ((3 - (i % 4)) * 8));\n  }\n  words[utf8.length >> 2] = (words[utf8.length >> 2] || 0) | (0x80 << ((3 - (utf8.length % 4)) * 8));\n  words[(((utf8.length + 8) >> 6) << 4) + 15] = bitLength;\n  for (let j = 0; j < words.length; j += 16) {\n    const w = words.slice(j, j + 16);\n    const oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i += 1) {\n      const w15 = w[i - 15] || 0;\n      const w2 = w[i - 2] || 0;\n      const a = hash[0];\n      const e = hash[4];\n      const temp1 =\n        (hash[7] +\n          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +\n          ((e & hash[5]) ^ (~e & hash[6])) +\n          k[i] +\n          (w[i] = i < 16 ? (w[i] || 0) : (\n            (w[i - 16] || 0) +\n            (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +\n            (w[i - 7] || 0) +\n            (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))\n          ) | 0)) | 0;\n      const temp2 = ((rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]))) | 0;\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i += 1) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  return hash.map((n) => ((n < 0 ? n + maxWord : n).toString(16)).padStart(8, '0')).join('');\n}\n\nfunction timingSafeEqualStr(a, b) {\n  if (typeof a !== 'string' || typeof b !== 'string') return false;\n  const maxLen = Math.max(a.length, b.length);\n  let diff = a.length ^ b.length;\n  for (let i = 0; i < maxLen; i += 1) {\n    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);\n  }\n  return diff === 0;\n}\n\nconst FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);\nfunction normalizeValue(val) {\n  if (val === null) return null;\n  if (typeof val === 'string') return val.normalize('NFC').trim();\n  if (typeof val === 'number') {\n    if (!Number.isFinite(val)) throw new TypeError('Non-finite numeric argument');\n    return Object.is(val, -0) ? 0 : val;\n  }\n  if (typeof val === 'boolean') return val;\n  if (val === undefined) return undefined;\n  if (Array.isArray(val)) return val.map((x) => { const n = normalizeValue(x); return n === undefined ? null : n; });\n  if (typeof val !== 'object') throw new TypeError('Unsupported argument type');\n  const out = {};\n  for (const key of Object.keys(val).sort()) {\n    if (FORBIDDEN_KEYS.has(key)) throw new TypeError('Forbidden argument key: ' + key);\n    const n = normalizeValue(val[key]);\n    if (n !== undefined) out[key] = n;\n  }\n  return out;\n}\n\nfunction canonicalize(val) {\n  if (val === null) return 'null';\n  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return JSON.stringify(val);\n  if (Array.isArray(val)) return '[' + val.map((x) => canonicalize(x === undefined ? null : x)).join(',') + ']';\n  const keys = Object.keys(val).sort();\n  return '{' + keys.filter((k) => val[k] !== undefined).map((k) => JSON.stringify(k) + ':' + canonicalize(val[k])).join(',') + '}';\n}\n\nfunction unicodePhraseRegex(phrases) {\n  const escaped = phrases\n    .map((p) => p.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s+'))\n    .sort((a, b) => b.length - a.length);\n  return new RegExp('(?<![\\\\p{L}\\\\p{N}_])(?:' + escaped.join('|') + ')(?![\\\\p{L}\\\\p{N}_])', 'iu');\n}\n\nconst QUESTION_START_RE = unicodePhraseRegex(['what','why','how','when','where','who','which','is','are','am','was','were','can','could','would','will','shall','should','do','does','did','have','has','had','có phải','phải không','đúng không','bao nhiêu','khi nào','ở đâu','thế nào','tại sao']);\nconst VIET_QUESTION_TAIL_RE = unicodePhraseRegex(['phải không','đúng không','được không','chưa','à','hả','sao','gì','nào']);\nconst INVERTED_QUESTION_RE = /(?<![\\p{L}\\p{N}_])(?:is\\s+(?:it|that|this|there)|are\\s+(?:you|we|they|those)|can\\s+(?:you|we|i)|could\\s+(?:you|we|i)|would\\s+(?:you|we|i)|will\\s+(?:you|it|that)|do\\s+(?:you|we|i)|does\\s+(?:it|that)|did\\s+(?:you|it|that)|should\\s+(?:i|we|you))(?![\\p{L}\\p{N}_])/iu;\nconst NEGATION_RE = unicodePhraseRegex(['no','nope','nah','not','never',\"don't\",'dont',\"doesn't\",'doesnt',\"didn't\",'didnt',\"won't\",'wont',\"wouldn't\",'wouldnt',\"can't\",'cant','cannot',\"couldn't\",'couldnt',\"shouldn't\",'shouldnt',\"isn't\",'isnt',\"aren't\",'arent',\"wasn't\",'wasnt',\"weren't\",'werent',\"ain't\",'aint','incorrect','unconfirmed','disconfirm','wrong','false','cancel','abort','stop','deny','denied','reject','rejected','decline','refuse','undo','disagree','nevermind','never mind','do not','negative','không','khong','ko','chưa','chua','đừng','hủy','huỷ','huy','dừng','thôi','sai','nhầm','nham','từ chối','tu choi','bỏ','bỏ qua','không phải','khong phai']);\nconst HEDGE_RE = unicodePhraseRegex(['maybe','perhaps','possibly','probably','likely','unlikely','might','may','i guess','guess','i think','think so','i suppose','suppose','i believe','i assume','seems like','kind of','kinda','sort of','sorta','mostly','roughly','almost','basically','unsure','uncertain','idk','hold on','hold up','hang on','wait','one sec','one second','one moment','just a sec','just a second','just a moment','give me a second','give me a moment','pause','slow down','let me check','let me see','let me think','let me verify','let me look','let me confirm','need to check','have to check','check first','verify first','double check','later','sometime','depends','if','unless','assuming','provided','but','however','except','though','although','yet','still','có lẽ','co le','có thể','co the','chắc là','chắc vậy','chắc thế','hình như','tôi đoán','khoan','khoan đã','đợi','chờ','từ từ','để tôi kiểm tra','để kiểm tra','để tôi xem','để xem','để em xem','để anh xem','để chị xem','chưa chắc','tạm thời','tạm','nhưng','tuy nhiên','nếu','trừ khi']);\nconst CORRECTION_RE = unicodePhraseRegex(['actually','instead','change','changed','modify','edit','update','fix','replace','switch','make it','make that','set it','rather','better yet','correction','scratch that','oops','sorry','my bad','meant','i mean','should be','needs to be','different','another','thực ra','thật ra','đổi','sửa','chỉnh','thay đổi','thay','thành','lại là','đúng ra','ý tôi là','lộn','zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety','hundred','thousand','million','billion','first','second','third','fourth','fifth','một','hai','ba','bốn','tư','năm','sáu','bảy','tám','chín','mười','trăm','nghìn','ngàn','triệu','tỷ','monday','tuesday','wednesday','thursday','friday','saturday','sunday','mon','tue','tues','wed','thu','thur','thurs','fri','sat','sun','january','february','march','april','june','july','august','september','october','november','december','jan','feb','mar','apr','jun','jul','aug','sep','sept','oct','nov','dec','today','tomorrow','yesterday','tonight','morning','afternoon','evening','noon','midnight','next week','next month','pm','am','thứ hai','thứ ba','thứ tư','thứ năm','thứ sáu','thứ bảy','chủ nhật','tháng','hôm nay','ngày mai','hôm qua','tuần sau','tháng sau','giờ','phút','ngày']);\nconst ANCHOR_GLOBAL_RE = /(?<![\\p{L}\\p{N}_])(?:go\\s+ahead|đồng\\s+ý|xác\\s+nhận|confirmed|confirm|correct|yes)(?![\\p{L}\\p{N}_])/giu;\nconst BENIGN_FILLERS = new Set(['please','i','we','that',\"that's\",'thats','it',\"it's\",'its','is','all','looks','sounds','good','great','right','thanks','thank','you','and','do','proceed','now','yep','yeah','ok','okay','sure','for','me','vâng','dạ','tôi','mình','em','anh','chị','ạ','nhé','nha','đi','luôn','rồi','đúng','oke']);\n\nfunction classifyConfirmation(raw) {\n  const normalized = String(raw || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').normalize('NFC').replace(/[\\u2018\\u2019\\u02BC]/g, \"'\").replace(/[\\u201C\\u201D]/g, '\"').replace(/\\s+/g, ' ').trim();\n  if (!normalized) return { accepted: false, code: 'EMPTY_UTTERANCE', reason: 'Confirmation utterance is empty.' };\n  if (normalized.length > 140) return { accepted: false, code: 'UTTERANCE_TOO_LONG', reason: 'Confirmation utterance exceeds 140 characters.' };\n  const lower = normalized.toLocaleLowerCase('vi');\n  if (/[?\\uFF1F\\u061F]/.test(lower)) return { accepted: false, code: 'QUESTION_UTTERANCE', reason: 'Utterance is a question.' };\n  const noLeadPunct = lower.replace(/^[\\s\"'([{]+/, '');\n  const qMatch = QUESTION_START_RE.exec(noLeadPunct);\n  if ((qMatch && qMatch.index === 0) || INVERTED_QUESTION_RE.test(lower)) return { accepted: false, code: 'QUESTION_UTTERANCE', reason: 'Utterance is phrased as a question.' };\n  if (NEGATION_RE.test(lower)) return { accepted: false, code: 'NEGATED_UTTERANCE', reason: 'Utterance contains negation or cancellation.' };\n  if (VIET_QUESTION_TAIL_RE.test(lower)) return { accepted: false, code: 'QUESTION_UTTERANCE', reason: 'Utterance contains an interrogative marker.' };\n  if (HEDGE_RE.test(lower)) return { accepted: false, code: 'HEDGED_OR_AMBIGUOUS', reason: 'Utterance is hedged, conditional, or asks to wait.' };\n  if (/[\\p{Nd}@$€£¥₫%]/u.test(lower) || CORRECTION_RE.test(lower)) return { accepted: false, code: 'CORRECTION_OR_VALUE_CHANGE', reason: 'Utterance contains a number, date, or value change.' };\n  const anchors = [];\n  const remainder = lower.replace(ANCHOR_GLOBAL_RE, (m) => { anchors.push(m); return ' '; });\n  if (anchors.length === 0) return { accepted: false, code: 'NOT_EXPLICIT_CONFIRMATION', reason: 'Missing explicit confirmation anchor.' };\n  const extras = remainder.replace(/[.,!;:\"()[\\]{}\\-–—/\\\\]/g, ' ').split(/\\s+/).map((t) => t.trim()).filter(Boolean).filter((t) => !BENIGN_FILLERS.has(t));\n  if (extras.length > 0) return { accepted: false, code: 'UNEXPECTED_CONTENT_OR_INSTRUCTION', reason: 'Unexpected extra words in confirmation: ' + extras.join(', ') };\n  return { accepted: true, normalizedUtterance: normalized };\n}\n\n// 1. Fail-closed X-WriteGate-Secret header authentication\nconst req = $input.first().json || {};\nconst rawHeaders = req.headers && typeof req.headers === 'object' ? req.headers : {};\nconst headers = {};\nfor (const [hk, hv] of Object.entries(rawHeaders)) headers[String(hk).toLowerCase()] = String(hv ?? '');\nconst expectedSecret = String($env.WRITEGATE_WEBHOOK_SECRET || '').trim();\nconst providedSecret = String(headers['x-writegate-secret'] || '').trim();\nif (!expectedSecret || !timingSafeEqualStr(providedSecret, expectedSecret)) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 401, code: 'UNAUTHORIZED', reason: 'Missing or invalid X-WriteGate-Secret header (or WRITEGATE_WEBHOOK_SECRET not configured).' } }];\n}\n\n// 2. Server-side state in workflow static data (never trust client-supplied stagedProposal)\nconst store = $getWorkflowStaticData('global');\nif (!store.proposals || typeof store.proposals !== 'object') store.proposals = {};\nif (!store.idempotencyLedger || typeof store.idempotencyLedger !== 'object') store.idempotencyLedger = {};\nif (!store.lastConsumedAt || typeof store.lastConsumedAt !== 'object') store.lastConsumedAt = {};\nif (!store.latestReadbackAt || typeof store.latestReadbackAt !== 'object') store.latestReadbackAt = {};\n\nconst now = Date.now();\nconst PROPOSAL_TTL_MS = 5 * 60 * 1000;\nconst LEDGER_TTL_MS = 10 * 60 * 1000;\n\n// Prune expired server-side state & bound memory\nfor (const [k, p] of Object.entries(store.proposals)) {\n  if (!p || now > p.expiresAtMs) delete store.proposals[k];\n}\nfor (const [k, r] of Object.entries(store.idempotencyLedger)) {\n  if (!r || now > r.expiresAtMs) delete store.idempotencyLedger[k];\n}\nconst ledgerKeys = Object.keys(store.idempotencyLedger);\nif (ledgerKeys.length > 2000) {\n  for (const k of ledgerKeys.slice(0, ledgerKeys.length - 2000)) delete store.idempotencyLedger[k];\n}\n\nconst body = req.body && typeof req.body === 'object' ? req.body : req;\nconst action = String(body.action || 'commit').trim().toLowerCase();\nconst sessionId = String(body.sessionId || body.callId || '').normalize('NFC').trim();\nconst toolName = String(body.toolName || 'create_crm_record').normalize('NFC').trim();\n\nif (!sessionId || !toolName) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: 'INVALID_INPUT', reason: 'Missing sessionId or toolName.' } }];\n}\n\nlet normalizedArgs;\nlet argsHash;\ntry {\n  if (!body.args || typeof body.args !== 'object' || Array.isArray(body.args)) {\n    throw new TypeError('args must be a plain key-value object');\n  }\n  normalizedArgs = normalizeValue(body.args);\n  argsHash = sha256(canonicalize(normalizedArgs));\n} catch (err) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: 'INVALID_INPUT', reason: err instanceof Error ? err.message : 'Invalid args' } }];\n}\n\nconst idempotencyKey = sha256(JSON.stringify([sessionId, toolName, argsHash]));\nconst readbackText = 'Please confirm ' + toolName + ': ' + Object.keys(normalizedArgs).sort().map((k) => k + '=' + (typeof normalizedArgs[k] === 'string' ? normalizedArgs[k] : canonicalize(normalizedArgs[k]))).join('; ') + '. Say yes or confirm to proceed.';\n\n// 3. Stage action: stores authoritative server-side proposal, supersedes older pending proposal in session\nif (action === 'stage') {\n  const platformEnd = Number(body.assistantReadbackEndAtMs);\n  const prevReadback = Number(store.latestReadbackAt[sessionId] || 0);\n  const readbackAtMs = Math.max(now, prevReadback, Number.isFinite(platformEnd) && platformEnd > now ? platformEnd : 0);\n  const proposalId = 'prop_' + sha256(JSON.stringify([sessionId, toolName, argsHash, readbackAtMs])).slice(0, 16);\n  store.proposals[sessionId] = {\n    proposalId,\n    sessionId,\n    toolName,\n    argsHash,\n    readbackText,\n    readbackAtMs,\n    expiresAtMs: now + PROPOSAL_TTL_MS,\n  };\n  store.latestReadbackAt[sessionId] = readbackAtMs;\n  return [{\n    json: {\n      allowed: false,\n      duplicate: false,\n      statusCode: 200,\n      code: 'STAGED',\n      reason: 'Proposal staged server-side; read back to caller and wait for explicit confirmation.',\n      proposalId,\n      sessionId,\n      toolName,\n      argsHash,\n      readbackText,\n      readbackAtMs,\n    }\n  }];\n}\n\n// 4. Commit action: Rule 6 idempotency ledger check FIRST\nconst cached = store.idempotencyLedger[idempotencyKey];\nif (cached && now <= cached.expiresAtMs) {\n  return [{\n    json: {\n      allowed: false,\n      duplicate: true,\n      statusCode: 200,\n      code: 'DUPLICATE_IDEMPOTENT_REPLAY',\n      reason: 'Duplicate write rejected; returning cached audit receipt.',\n      idempotencyKey,\n      receipt: cached.receipt,\n    }\n  }];\n}\n\n// Rule 2: Must have server-side staged proposal for this session & tool\nconst staged = store.proposals[sessionId];\nif (!staged || staged.toolName !== toolName) {\n  return [{\n    json: {\n      allowed: false,\n      duplicate: false,\n      statusCode: 200,\n      code: 'NO_STAGED_PROPOSAL',\n      reason: 'No server-side staged proposal exists for this session/tool. Call action=stage first.',\n      readbackText,\n    }\n  }];\n}\n\n// Rule 5: Parameter-drift protection\nif (staged.argsHash !== argsHash) {\n  delete store.proposals[sessionId];\n  return [{\n    json: {\n      allowed: false,\n      duplicate: false,\n      statusCode: 200,\n      code: 'PARAMETER_DRIFT',\n      reason: 'Arguments changed after readback; server-side proposal invalidated.',\n      readbackText,\n    }\n  }];\n}\n\n// Rule 3: Strict post-readback timestamp & single-use consent monotonicity\nconst utteranceAtMs = typeof body.utteranceAtMs === 'number' ? body.utteranceAtMs : Number.NaN;\nif (!Number.isFinite(utteranceAtMs) || utteranceAtMs < 0) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: 'INVALID_TIMESTAMP', reason: 'Missing or invalid utteranceAtMs.', readbackText: staged.readbackText } }];\n}\nconst requiredAfter = Math.max(staged.readbackAtMs, Number(store.latestReadbackAt[sessionId] || 0));\nif (utteranceAtMs <= requiredAfter) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: 'PREMATURE_CONFIRMATION', reason: 'utteranceAtMs must be strictly greater than server readbackAtMs.', readbackText: staged.readbackText } }];\n}\nconst lastConsumed = store.lastConsumedAt[sessionId];\nif (typeof lastConsumed === 'number' && utteranceAtMs <= lastConsumed) {\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: 'CONFIRMATION_ALREADY_CONSUMED', reason: 'Confirmation timestamp already consumed by a prior write.', readbackText: staged.readbackText } }];\n}\n\n// Rule 4: Full deterministic EN+VI confirmation classifier\nconst cls = classifyConfirmation(body.utterance);\nif (!cls.accepted) {\n  if (cls.code === 'NEGATED_UTTERANCE' || cls.code === 'CORRECTION_OR_VALUE_CHANGE') {\n    delete store.proposals[sessionId];\n  }\n  return [{ json: { allowed: false, duplicate: false, statusCode: 200, code: cls.code, reason: cls.reason, readbackText: staged.readbackText } }];\n}\n\n// Atomic server-side consume & idempotency commit\ndelete store.proposals[sessionId];\nstore.lastConsumedAt[sessionId] = utteranceAtMs;\nconst receiptId = 'rcpt_' + sha256(idempotencyKey + ':' + now + ':' + staged.proposalId).slice(0, 16);\nconst receipt = {\n  receiptId,\n  idempotencyKey,\n  sessionId,\n  toolName,\n  proposalId: staged.proposalId,\n  argsHash,\n  normalizedArgs,\n  readbackText: staged.readbackText,\n  readbackAtMs: staged.readbackAtMs,\n  utterance: cls.normalizedUtterance,\n  utteranceAtMs,\n  committedAtMs: now,\n};\nreceipt.receiptHash = sha256(canonicalize(receipt));\nstore.idempotencyLedger[idempotencyKey] = { receipt, expiresAtMs: now + LEDGER_TTL_MS };\n\nreturn [{\n  json: {\n    allowed: true,\n    duplicate: false,\n    statusCode: 200,\n    code: 'ALLOWED',\n    reason: 'All 6 deterministic WriteGate checks passed.',\n    sessionId,\n    toolName,\n    args: normalizedArgs,\n    argsHash,\n    idempotencyKey,\n    receipt,\n  }\n}];"
+      },
+      "id": "b2000001-0002-4000-8000-000000000003",
+      "name": "Deterministic WriteGate Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-gate-allowed-01",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2000001-0002-4000-8000-000000000004",
+      "name": "IF Confirmation Verified",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CRM_WRITE_WEBHOOK_URL || 'https://example.com/api/crm/records' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ sessionId: $json.sessionId, toolName: $json.toolName, args: $json.args, argsHash: $json.argsHash, idempotencyKey: $json.idempotencyKey, receiptId: $json.receipt.receiptId }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "b2000001-0002-4000-8000-000000000005",
+      "name": "Commit Verified Write to CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, executed: true, duplicate: false, code: 'EXECUTED', idempotencyKey: $('Deterministic WriteGate Guard').item.json.idempotencyKey, receipt: $('Deterministic WriteGate Guard').item.json.receipt, crmResponse: $json }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b2000001-0002-4000-8000-000000000006",
+      "name": "Return Write Audit Receipt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, executed: false, duplicate: Boolean($json.duplicate), code: $json.code, reason: $json.reason, proposalId: $json.proposalId || null, readbackText: $json.readbackText || null, receipt: $json.receipt || null, llmInstruction: $json.duplicate ? 'Already committed; do not retry.' : ($json.readbackText ? 'DO NOT EXECUTE YET. Read back verbatim and wait for explicit yes/confirm: ' + $json.readbackText : 'Blocked by WriteGate.') }) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode || 200 }}"
+        }
+      },
+      "id": "b2000001-0002-4000-8000-000000000007",
+      "name": "Return Readback Prompt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        980,
+        660
+      ]
+    }
+  ],
+  "connections": {
+    "Voice Tool Webhook": {
+      "main": [
+        [
+          {
+            "node": "Deterministic WriteGate Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic WriteGate Guard": {
+      "main": [
+        [
+          {
+            "node": "IF Confirmation Verified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Confirmation Verified": {
+      "main": [
+        [
+          {
+            "node": "Commit Verified Write to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Readback Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Commit Verified Write to CRM": {
+      "main": [
+        [
+          {
+            "node": "Return Write Audit Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "22222222-2222-4222-8222-222222222202",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "voice-ai"
+    },
+    {
+      "name": "guardrails"
+    },
+    {
+      "name": "write-gate"
+    }
+  ]
+}

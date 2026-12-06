@@ -1,0 +1,261 @@
+{
+  "name": "Jira ReleaseGate Evidence Check & Slack SOC2 Compliance Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Jira ReleaseGate Evidence & Slack Compliance Digest\n\n**Automated SOC 2 / Change-Management Evidence Notifier:**\n1. Receives a Jira issue transition webhook (e.g., Ready for Release -> Done / Production).\n2. Evaluates deterministic ReleaseGate checks:\n   - Meaningful rollback plan (blocks empty or placeholder values like `TBD`, `TODO`, `N/A`).\n   - Linked PR / CI test evidence URL for `High`, `Highest`, `Critical` or Production releases.\n   - Separation of duties (`approverAccountId !== assigneeAccountId`).\n   - Weekend Change-Freeze Window guard (Friday 16:00 UTC -> Monday 08:00 UTC unless `emergency_override` + dual approvers).\n3. Emits a SHA-256 tamper-evident evidence digest to Slack (Approved vs Blocked channel/alert) and returns structured JSON to the webhook caller.\n\n**Setup:**\n- Point Jira Automation / Webhook to `/webhook/jira-release-evidence`.\n- Set `SLACK_COMPLIANCE_WEBHOOK_URL` env variable.",
+        "height": 360,
+        "width": 460,
+        "color": 6
+      },
+      "id": "c3000001-0003-4000-8000-000000000001",
+      "name": "ReleaseGate Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "jira-release-evidence",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c3000001-0003-4000-8000-000000000002",
+      "name": "Jira Transition Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        480
+      ],
+      "webhookId": "c3000001-0003-4000-8000-000000009903"
+    },
+    {
+      "parameters": {
+        "jsCode": "function sha256(ascii) {\n  function rightRotate(v, amount) {\n    return (v >>> amount) | (v << (32 - amount));\n  }\n  const maxWord = Math.pow(2, 32);\n  const words = [];\n  const utf8 = unescape(encodeURIComponent(ascii));\n  const bitLength = utf8.length * 8;\n  const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];\n  const k = [\n    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,\n    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,\n    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,\n    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,\n    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,\n    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,\n    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2\n  ];\n  for (let i = 0; i < utf8.length; i += 1) {\n    words[i >> 2] = (words[i >> 2] || 0) | (utf8.charCodeAt(i) << ((3 - (i % 4)) * 8));\n  }\n  words[utf8.length >> 2] = (words[utf8.length >> 2] || 0) | (0x80 << ((3 - (utf8.length % 4)) * 8));\n  words[(((utf8.length + 8) >> 6) << 4) + 15] = bitLength;\n  for (let j = 0; j < words.length; j += 16) {\n    const w = words.slice(j, j + 16);\n    const oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i += 1) {\n      const w15 = w[i - 15] || 0;\n      const w2 = w[i - 2] || 0;\n      const a = hash[0];\n      const e = hash[4];\n      const temp1 =\n        (hash[7] +\n          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +\n          ((e & hash[5]) ^ (~e & hash[6])) +\n          k[i] +\n          (w[i] = i < 16 ? (w[i] || 0) : (\n            (w[i - 16] || 0) +\n            (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +\n            (w[i - 7] || 0) +\n            (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))\n          ) | 0)) | 0;\n      const temp2 = ((rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]))) | 0;\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i += 1) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  return hash.map((n) => ((n < 0 ? n + maxWord : n).toString(16)).padStart(8, '0')).join('');\n}\n\nconst payload = $input.first().json.body || $input.first().json || {};\nconst issue = payload.issue || {};\nconst fields = issue.fields || {};\nconst issueKey = String(issue.key || payload.issueKey || 'UNKNOWN-0');\nconst priority = String(fields.priority?.name || payload.priority || 'Medium');\nconst transitionName = String(payload.transition?.name || payload.transitionName || 'Deploy to Production');\nconst rollbackPlan = String(fields.rollbackPlan || payload.rollbackPlan || '').trim();\nconst evidenceUrl = String(fields.ciEvidenceUrl || payload.evidenceUrl || '').trim();\nconst assigneeId = String(fields.assignee?.accountId || payload.assigneeAccountId || '').trim();\nconst approverIds = Array.isArray(payload.approverAccountIds)\n  ? payload.approverAccountIds.map((x) => String(x).trim()).filter(Boolean)\n  : [String(payload.approverAccountId || '').trim()].filter(Boolean);\nconst labels = Array.isArray(fields.labels) ? fields.labels.map((l) => String(l).toLowerCase()) : [];\nconst evaluatedAt = String(payload.timestampIso || new Date().toISOString());\nconst nowDate = new Date(evaluatedAt);\n\nconst violations = [];\n\n// 1. Rollback plan anti-placeholder check\nconst placeholderRe = /^(tbd|todo|n\\/a|na|none|later|wip|\\.+|-+)$/i;\nif (rollbackPlan.length < 20 || placeholderRe.test(rollbackPlan)) {\n  violations.push('MISSING_OR_PLACEHOLDER_ROLLBACK_PLAN');\n}\n\n// 2. PR/CI evidence link required for High/Highest/Critical or Production transitions\nconst highRisk = /high|highest|critical/i.test(priority) || /prod|production|release/i.test(transitionName);\nif (highRisk && !/^https:\\/\\//i.test(evidenceUrl)) {\n  violations.push('MISSING_CI_OR_PR_EVIDENCE_URL');\n}\n\n// 3. Separation of duties\nconst uniqueApprovers = Array.from(new Set(approverIds));\nif (uniqueApprovers.length === 0) {\n  violations.push('MISSING_APPROVER');\n} else if (assigneeId && uniqueApprovers.every((id) => id === assigneeId)) {\n  violations.push('SEPARATION_OF_DUTIES_SELF_APPROVAL');\n}\n\n// 4. Weekend change-freeze window (Fri 16:00 UTC -> Mon 08:00 UTC)\nconst day = nowDate.getUTCDay();\nconst hour = nowDate.getUTCHours();\nconst inWeekendFreeze = (day === 5 && hour >= 16) || day === 6 || day === 0 || (day === 1 && hour < 8);\nconst hasEmergencyOverride = labels.includes('emergency_override') && uniqueApprovers.length >= 2;\nif (inWeekendFreeze && !hasEmergencyOverride) {\n  violations.push('CHANGE_FREEZE_WINDOW_BLOCKED');\n}\n\nconst passed = violations.length === 0;\nconst evidenceDigest = sha256(JSON.stringify({\n  issueKey,\n  transitionName,\n  priority,\n  passed,\n  violations,\n  approvers: uniqueApprovers,\n  evaluatedAt,\n}));\n\nreturn [{\n  json: {\n    issueKey,\n    transitionName,\n    priority,\n    passed,\n    status: passed ? 'APPROVED' : 'BLOCKED',\n    violations,\n    evidenceUrl: evidenceUrl || null,\n    approvers: uniqueApprovers,\n    evaluatedAt,\n    evidenceDigest,\n  }\n}];"
+      },
+      "id": "c3000001-0003-4000-8000-000000000003",
+      "name": "ReleaseGate Evidence Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-release-passed-01",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3000001-0003-4000-8000-000000000004",
+      "name": "IF Evidence Gate Passed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_COMPLIANCE_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/WITH/COMPLIANCE_WEBHOOK' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ':white_check_mark: *ReleaseGate APPROVED* — `' + $json.issueKey + '` (' + $json.transitionName + ')\\n• Priority: ' + $json.priority + '\\n• Evidence URL: ' + ($json.evidenceUrl || 'N/A') + '\\n• SHA-256 Digest: `' + $json.evidenceDigest + '`' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "c3000001-0003-4000-8000-000000000005",
+      "name": "Send Slack Approved Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: true, issueKey: $('ReleaseGate Evidence Check').item.json.issueKey, evidenceDigest: $('ReleaseGate Evidence Check').item.json.evidenceDigest }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c3000001-0003-4000-8000-000000000006",
+      "name": "Respond Approved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_COMPLIANCE_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/WITH/COMPLIANCE_WEBHOOK' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ':no_entry: *ReleaseGate BLOCKED* — `' + $json.issueKey + '` (' + $json.transitionName + ')\\n• Violations: ' + $json.violations.join(', ') + '\\n• SHA-256 Digest: `' + $json.evidenceDigest + '`' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "c3000001-0003-4000-8000-000000000007",
+      "name": "Send Slack Blocked Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: false, issueKey: $('ReleaseGate Evidence Check').item.json.issueKey, violations: $('ReleaseGate Evidence Check').item.json.violations, evidenceDigest: $('ReleaseGate Evidence Check').item.json.evidenceDigest }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c3000001-0003-4000-8000-000000000008",
+      "name": "Respond Blocked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        620
+      ]
+    }
+  ],
+  "connections": {
+    "Jira Transition Webhook": {
+      "main": [
+        [
+          {
+            "node": "ReleaseGate Evidence Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReleaseGate Evidence Check": {
+      "main": [
+        [
+          {
+            "node": "IF Evidence Gate Passed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Evidence Gate Passed": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Approved Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Slack Blocked Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack Approved Digest": {
+      "main": [
+        [
+          {
+            "node": "Respond Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack Blocked Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "33333333-3333-4333-8333-333333333303",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "jira"
+    },
+    {
+      "name": "compliance"
+    },
+    {
+      "name": "soc2"
+    }
+  ]
+}

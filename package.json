@@ -1,0 +1,54 @@
+{
+  "name": "agent-write-gate",
+  "version": "0.1.0",
+  "description": "Zero-dependency deterministic confirmation, parameter-drift, and SHA-256 idempotency runtime guard for Voice AI and MCP tool writes.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./writeGate": {
+      "types": "./dist/writeGate.d.ts",
+      "default": "./dist/writeGate.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "default": "./dist/adapters.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "n8n-templates",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prepublishOnly": "npm run clean && npm run build"
+  },
+  "keywords": [
+    "voice-ai",
+    "mcp",
+    "guardrails",
+    "idempotency",
+    "twilio",
+    "vapi",
+    "retell",
+    "n8n",
+    "agent-safety",
+    "confirmation"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.4.0"
+  }
+}

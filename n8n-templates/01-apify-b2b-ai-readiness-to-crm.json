@@ -1,0 +1,363 @@
+{
+  "name": "B2B AI-Readiness & SOC2 Lead Enrichment to CRM & Slack (Apify Actor)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## B2B AI-Readiness & SOC2 Enrichment Pipeline\n\n**What this template does:**\n1. Triggers on schedule or manually with a list of target B2B domains.\n2. Calls an Apify MCP / B2B AI-Readiness Actor synchronously via HTTP Request.\n3. Scores each company for public Pricing, SOC 2 / Security trust center, and AI-readiness signals.\n4. Routes qualified B2B leads to your CRM webhook and posts an alert to Slack.\n\n**Setup (2 minutes):**\n- Set environment variables: `APIFY_API_TOKEN`, `APIFY_ACTOR_ID`, `CRM_WEBHOOK_URL`, `SLACK_WEBHOOK_URL`.\n- Replace the sample domains in **Target Domains** with your own prospect list or connect Google Sheets / Airtable.\n- Built as part of the open-source `agent-write-gate` + Apify B2B automation kit.",
+        "height": 340,
+        "width": 420,
+        "color": 4
+      },
+      "id": "a1000001-0001-4000-8000-000000000001",
+      "name": "Setup Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000002",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        180,
+        460
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1000001-0001-4000-8000-000000000003",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "domains-list-01",
+              "name": "domains",
+              "value": "={{ ['https://example-saas.com', 'https://acme-ai.io'] }}",
+              "type": "array"
+            },
+            {
+              "id": "max-cost-02",
+              "name": "maxBudgetUsd",
+              "value": 1,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000004",
+      "name": "Target Domains",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.apify.com/v2/acts/' + ($env.APIFY_ACTOR_ID || 'replace-with-your-b2b-actor-id') + '/run-sync-get-dataset-items' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $env.APIFY_API_TOKEN }}"
+            },
+            {
+              "name": "clean",
+              "value": "true"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: $json.domains, maxBudgetUsd: $json.maxBudgetUsd, extractPricing: true, extractSecurityCompliance: true }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000005",
+      "name": "Run Apify B2B AI-Readiness Actor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json || {};\n  const status = Number(data.httpStatus ?? data.statusCode ?? 200);\n  const hasPricing = Boolean(\n    data.hasPricingPage ||\n      data.pricingUrl ||\n      (Array.isArray(data.pricingTiers) && data.pricingTiers.length > 0)\n  );\n  const complianceText = JSON.stringify(\n    data.securityBadges || data.compliance || data.soc2 || ''\n  ).toLowerCase();\n  const hasSoc2 = Boolean(\n    data.hasSoc2 ||\n      data.soc2Detected ||\n      /soc\\s*2|iso\\s*27001|hipaa|trust\\s*center/.test(complianceText)\n  );\n  const aiScore = Number(data.aiReadinessScore ?? 0);\n  const qualified = status === 200 && (hasPricing || hasSoc2) && (aiScore >= 60 || (hasPricing && hasSoc2));\n\n  results.push({\n    json: {\n      domain: String(data.domain || data.url || 'unknown'),\n      companyName: String(data.companyName || data.title || data.domain || 'Unknown'),\n      httpStatus: status,\n      hasPricing,\n      hasSoc2,\n      aiReadinessScore: aiScore,\n      pricingSummary: data.pricingSummary || null,\n      contactEmail: data.contactEmail || null,\n      qualified,\n      evaluatedAt: new Date().toISOString(),\n    },\n  });\n}\n\nreturn results;"
+      },
+      "id": "a1000001-0001-4000-8000-000000000006",
+      "name": "Score Pricing and SOC2 Readiness",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-qualified-01",
+              "leftValue": "={{ $json.qualified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000007",
+      "name": "IF AI-Ready Pricing or SOC2",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1160,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CRM_WEBHOOK_URL || 'https://example.com/webhooks/crm-leads' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source: 'apify-b2b-ai-readiness', domain: $json.domain, companyName: $json.companyName, hasPricing: $json.hasPricing, hasSoc2: $json.hasSoc2, aiReadinessScore: $json.aiReadinessScore, contactEmail: $json.contactEmail, evaluatedAt: $json.evaluatedAt }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000008",
+      "name": "Sync Qualified Lead to CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/WITH/WEBHOOK' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: '*AI-Ready B2B Lead Qualified*\\n• Company: ' + $('Score Pricing and SOC2 Readiness').item.json.companyName + ' (' + $('Score Pricing and SOC2 Readiness').item.json.domain + ')\\n• Pricing Page: ' + $('Score Pricing and SOC2 Readiness').item.json.hasPricing + ' | SOC2/Trust: ' + $('Score Pricing and SOC2 Readiness').item.json.hasSoc2 + '\\n• AI Readiness Score: ' + $('Score Pricing and SOC2 Readiness').item.json.aiReadinessScore }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000009",
+      "name": "Notify Slack Sales Channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "skip-reason-01",
+              "name": "status",
+              "value": "SKIPPED_NOT_QUALIFIED",
+              "type": "string"
+            },
+            {
+              "id": "skip-domain-02",
+              "name": "domain",
+              "value": "={{ $json.domain }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000010",
+      "name": "Skip Unqualified Lead",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1420,
+        680
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Target Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Target Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Target Domains": {
+      "main": [
+        [
+          {
+            "node": "Run Apify B2B AI-Readiness Actor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Apify B2B AI-Readiness Actor": {
+      "main": [
+        [
+          {
+            "node": "Score Pricing and SOC2 Readiness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Pricing and SOC2 Readiness": {
+      "main": [
+        [
+          {
+            "node": "IF AI-Ready Pricing or SOC2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF AI-Ready Pricing or SOC2": {
+      "main": [
+        [
+          {
+            "node": "Sync Qualified Lead to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Unqualified Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Qualified Lead to CRM": {
+      "main": [
+        [
+          {
+            "node": "Notify Slack Sales Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "11111111-1111-4111-8111-111111111101",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "apify"
+    },
+    {
+      "name": "b2b-enrichment"
+    },
+    {
+      "name": "crm"
+    }
+  ]
+}
